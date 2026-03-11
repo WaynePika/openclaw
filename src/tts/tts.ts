@@ -32,6 +32,7 @@ import {
   isValidOpenAIModel,
   isValidOpenAIVoice,
   isValidVoiceId,
+  minimaxTTS,
   OPENAI_TTS_MODELS,
   OPENAI_TTS_VOICES,
   openaiTTS,
@@ -51,6 +52,16 @@ const DEFAULT_ELEVENLABS_VOICE_ID = "pMsXgVXv3BLzUgSXRplE";
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const DEFAULT_OPENAI_MODEL = "gpt-4o-mini-tts";
 const DEFAULT_OPENAI_VOICE = "alloy";
+const DEFAULT_MINIMAX_BASE_URL = "https://api.minimaxi.com/v1/t2a_v2";
+const DEFAULT_MINIMAX_MODEL = "speech-2.8-hd";
+const DEFAULT_MINIMAX_VOICE_ID = "Chinese (Mandarin)_Warm_Girl";
+const DEFAULT_MINIMAX_FORMAT: "mp3" | "wav" | "flac" = "mp3";
+const DEFAULT_MINIMAX_SAMPLE_RATE = 32000;
+const DEFAULT_MINIMAX_BITRATE = 128000;
+const DEFAULT_MINIMAX_CHANNEL: 1 | 2 = 1;
+const DEFAULT_MINIMAX_SPEED = 1;
+const DEFAULT_MINIMAX_VOL = 10;
+const DEFAULT_MINIMAX_PITCH = 0;
 const DEFAULT_EDGE_VOICE = "en-US-MichelleNeural";
 const DEFAULT_EDGE_LANG = "en-US";
 const DEFAULT_EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
@@ -68,6 +79,7 @@ const TELEGRAM_OUTPUT = {
   // ElevenLabs output formats use codec_sample_rate_bitrate naming.
   // Opus @ 48kHz/64kbps is a good voice-note tradeoff for Telegram.
   elevenlabs: "opus_48000_64",
+  minimax: "mp3" as const,
   extension: ".opus",
   voiceCompatible: true,
 };
@@ -75,6 +87,7 @@ const TELEGRAM_OUTPUT = {
 const DEFAULT_OUTPUT = {
   openai: "mp3" as const,
   elevenlabs: "mp3_44100_128",
+  minimax: "mp3" as const,
   extension: ".mp3",
   voiceCompatible: false,
 };
@@ -113,6 +126,20 @@ export type ResolvedTtsConfig = {
     apiKey?: string;
     model: string;
     voice: string;
+  };
+  minimax: {
+    apiKey?: string;
+    baseUrl: string;
+    model: string;
+    voiceId: string;
+    speed: number;
+    vol: number;
+    pitch: number;
+    emotion?: string;
+    format: "mp3" | "wav" | "flac";
+    sampleRate: number;
+    bitrate: number;
+    channel: 1 | 2;
   };
   edge: {
     enabled: boolean;
@@ -156,9 +183,20 @@ export type ResolvedTtsModelOverrides = {
 export type TtsDirectiveOverrides = {
   ttsText?: string;
   provider?: TtsProvider;
+  edge?: {
+    voice?: string;
+  };
   openai?: {
     voice?: string;
     model?: string;
+  };
+  minimax?: {
+    voiceId?: string;
+    model?: string;
+    speed?: number;
+    vol?: number;
+    pitch?: number;
+    emotion?: string;
   };
   elevenlabs?: {
     voiceId?: string;
@@ -287,6 +325,20 @@ export function resolveTtsConfig(cfg: OpenClawConfig): ResolvedTtsConfig {
       apiKey: raw.openai?.apiKey,
       model: raw.openai?.model ?? DEFAULT_OPENAI_MODEL,
       voice: raw.openai?.voice ?? DEFAULT_OPENAI_VOICE,
+    },
+    minimax: {
+      apiKey: raw.minimax?.apiKey,
+      baseUrl: raw.minimax?.baseUrl?.trim() || DEFAULT_MINIMAX_BASE_URL,
+      model: raw.minimax?.model?.trim() || DEFAULT_MINIMAX_MODEL,
+      voiceId: raw.minimax?.voiceId?.trim() || DEFAULT_MINIMAX_VOICE_ID,
+      speed: raw.minimax?.speed ?? DEFAULT_MINIMAX_SPEED,
+      vol: raw.minimax?.vol ?? DEFAULT_MINIMAX_VOL,
+      pitch: raw.minimax?.pitch ?? DEFAULT_MINIMAX_PITCH,
+      emotion: raw.minimax?.emotion?.trim() || undefined,
+      format: raw.minimax?.format ?? DEFAULT_MINIMAX_FORMAT,
+      sampleRate: raw.minimax?.sampleRate ?? DEFAULT_MINIMAX_SAMPLE_RATE,
+      bitrate: raw.minimax?.bitrate ?? DEFAULT_MINIMAX_BITRATE,
+      channel: raw.minimax?.channel ?? DEFAULT_MINIMAX_CHANNEL,
     },
     edge: {
       enabled: raw.edge?.enabled ?? true,
@@ -436,6 +488,9 @@ export function getTtsProvider(config: ResolvedTtsConfig, prefsPath: string): Tt
   if (resolveTtsApiKey(config, "openai")) {
     return "openai";
   }
+  if (resolveTtsApiKey(config, "minimax")) {
+    return "minimax";
+  }
   if (resolveTtsApiKey(config, "elevenlabs")) {
     return "elevenlabs";
   }
@@ -503,10 +558,13 @@ export function resolveTtsApiKey(
   if (provider === "openai") {
     return config.openai.apiKey || process.env.OPENAI_API_KEY;
   }
+  if (provider === "minimax") {
+    return config.minimax.apiKey || process.env.MINIMAX_API_KEY;
+  }
   return undefined;
 }
 
-export const TTS_PROVIDERS = ["openai", "elevenlabs", "edge"] as const;
+export const TTS_PROVIDERS = ["openai", "minimax", "elevenlabs", "edge"] as const;
 
 export function resolveTtsProviderOrder(primary: TtsProvider): TtsProvider[] {
   return [primary, ...TTS_PROVIDERS.filter((provider) => provider !== primary)];
@@ -575,6 +633,7 @@ export async function textToSpeech(params: {
             outputPath: audioPath,
             config: {
               ...config.edge,
+              voice: params.overrides?.edge?.voice ?? config.edge.voice,
               outputFormat,
             },
             timeoutMs: config.timeoutMs,
@@ -654,6 +713,25 @@ export async function textToSpeech(params: {
           voiceSettings,
           timeoutMs: config.timeoutMs,
         });
+      } else if (provider === "minimax") {
+        const minimaxModelOverride = params.overrides?.minimax?.model;
+        const minimaxVoiceOverride = params.overrides?.minimax?.voiceId;
+        audioBuffer = await minimaxTTS({
+          text: params.text,
+          apiKey,
+          baseUrl: config.minimax.baseUrl,
+          model: minimaxModelOverride ?? config.minimax.model,
+          voiceId: minimaxVoiceOverride ?? config.minimax.voiceId,
+          speed: params.overrides?.minimax?.speed ?? config.minimax.speed,
+          vol: params.overrides?.minimax?.vol ?? config.minimax.vol,
+          pitch: params.overrides?.minimax?.pitch ?? config.minimax.pitch,
+          emotion: params.overrides?.minimax?.emotion ?? config.minimax.emotion,
+          format: config.minimax.format,
+          sampleRate: config.minimax.sampleRate,
+          bitrate: config.minimax.bitrate,
+          channel: config.minimax.channel,
+          timeoutMs: config.timeoutMs,
+        });
       } else {
         const openaiModelOverride = params.overrides?.openai?.model;
         const openaiVoiceOverride = params.overrides?.openai?.voice;
@@ -670,7 +748,9 @@ export async function textToSpeech(params: {
       const latencyMs = Date.now() - providerStart;
 
       const tempDir = mkdtempSync(path.join(tmpdir(), "tts-"));
-      const audioPath = path.join(tempDir, `voice-${Date.now()}${output.extension}`);
+      const outputExtension = provider === "minimax" ? ".mp3" : output.extension;
+      const voiceCompatible = provider === "minimax" ? false : output.voiceCompatible;
+      const audioPath = path.join(tempDir, `voice-${Date.now()}${outputExtension}`);
       writeFileSync(audioPath, audioBuffer);
       scheduleCleanup(tempDir);
 
@@ -679,8 +759,13 @@ export async function textToSpeech(params: {
         audioPath,
         latencyMs,
         provider,
-        outputFormat: provider === "openai" ? output.openai : output.elevenlabs,
-        voiceCompatible: output.voiceCompatible,
+        outputFormat:
+          provider === "openai"
+            ? output.openai
+            : provider === "minimax"
+              ? output.minimax
+              : output.elevenlabs,
+        voiceCompatible,
       };
     } catch (err) {
       errors.push(formatTtsProviderError(provider, err));
@@ -718,6 +803,10 @@ export async function textToSpeechTelephony(params: {
     try {
       if (provider === "edge") {
         errors.push("edge: unsupported for telephony");
+        continue;
+      }
+      if (provider === "minimax") {
+        errors.push("minimax: unsupported for telephony");
         continue;
       }
 

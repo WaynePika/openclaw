@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk";
 import { resolveFeishuAccount } from "./accounts.js";
 import { createFeishuClient } from "./client.js";
+import { sendMediaFeishu } from "./media.js";
 import type { MentionTarget } from "./mention.js";
 import { buildMentionedCardContent } from "./mention.js";
 import { getFeishuRuntime } from "./runtime.js";
@@ -115,6 +116,37 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     })();
   };
 
+  const deliverText = async (text: string, useCard: boolean) => {
+    let first = true;
+    if (useCard) {
+      for (const chunk of core.channel.text.chunkTextWithMode(text, textChunkLimit, chunkMode)) {
+        await sendMarkdownCardFeishu({
+          cfg,
+          to: chatId,
+          text: chunk,
+          replyToMessageId,
+          mentions: first ? mentionTargets : undefined,
+          accountId,
+        });
+        first = false;
+      }
+      return;
+    }
+
+    const converted = core.channel.text.convertMarkdownTables(text, tableMode);
+    for (const chunk of core.channel.text.chunkTextWithMode(converted, textChunkLimit, chunkMode)) {
+      await sendMessageFeishu({
+        cfg,
+        to: chatId,
+        text: chunk,
+        replyToMessageId,
+        mentions: first ? mentionTargets : undefined,
+        accountId,
+      });
+      first = false;
+    }
+  };
+
   const closeStreaming = async () => {
     if (streamingStartPromise) {
       await streamingStartPromise;
@@ -146,11 +178,49 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       },
       deliver: async (payload: ReplyPayload, info) => {
         const text = stripInternalTtsTags(payload.text ?? "");
-        if (!text.trim()) {
+        const mediaUrlSet = new Set<string>();
+        for (const entry of payload.mediaUrls ?? []) {
+          const trimmed = entry?.trim();
+          if (trimmed) {
+            mediaUrlSet.add(trimmed);
+          }
+        }
+        const primaryMediaUrl = payload.mediaUrl?.trim();
+        if (primaryMediaUrl) {
+          mediaUrlSet.add(primaryMediaUrl);
+        }
+        const mediaUrls = [...mediaUrlSet];
+        const hasMedia = mediaUrls.length > 0;
+
+        if (!text.trim() && !hasMedia) {
           return;
         }
 
         const useCard = renderMode === "card" || (renderMode === "auto" && shouldUseCard(text));
+
+        if (hasMedia) {
+          if (streaming?.isActive()) {
+            if (text.trim()) {
+              streamText = text;
+            }
+            await closeStreaming();
+          }
+
+          if (text.trim()) {
+            await deliverText(text, useCard);
+          }
+
+          for (const mediaUrl of mediaUrls) {
+            await sendMediaFeishu({
+              cfg,
+              to: chatId,
+              mediaUrl,
+              replyToMessageId,
+              accountId,
+            });
+          }
+          return;
+        }
 
         if ((info?.kind === "block" || info?.kind === "final") && streamingEnabled && useCard) {
           startStreaming();
@@ -167,41 +237,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           return;
         }
 
-        let first = true;
-        if (useCard) {
-          for (const chunk of core.channel.text.chunkTextWithMode(
-            text,
-            textChunkLimit,
-            chunkMode,
-          )) {
-            await sendMarkdownCardFeishu({
-              cfg,
-              to: chatId,
-              text: chunk,
-              replyToMessageId,
-              mentions: first ? mentionTargets : undefined,
-              accountId,
-            });
-            first = false;
-          }
-        } else {
-          const converted = core.channel.text.convertMarkdownTables(text, tableMode);
-          for (const chunk of core.channel.text.chunkTextWithMode(
-            converted,
-            textChunkLimit,
-            chunkMode,
-          )) {
-            await sendMessageFeishu({
-              cfg,
-              to: chatId,
-              text: chunk,
-              replyToMessageId,
-              mentions: first ? mentionTargets : undefined,
-              accountId,
-            });
-            first = false;
-          }
-        }
+        await deliverText(text, useCard);
       },
       onError: async (error, info) => {
         params.runtime.error?.(

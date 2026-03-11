@@ -37,6 +37,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
         fallbackProviders,
         prefsPath,
         hasOpenAIKey: Boolean(resolveTtsApiKey(config, "openai")),
+        hasMiniMaxKey: Boolean(resolveTtsApiKey(config, "minimax")),
         hasElevenLabsKey: Boolean(resolveTtsApiKey(config, "elevenlabs")),
         edgeEnabled: isTtsProviderConfigured(config, "edge"),
       });
@@ -100,13 +101,18 @@ export const ttsHandlers: GatewayRequestHandlers = {
   },
   "tts.setProvider": async ({ params, respond }) => {
     const provider = typeof params.provider === "string" ? params.provider.trim() : "";
-    if (provider !== "openai" && provider !== "elevenlabs" && provider !== "edge") {
+    if (
+      provider !== "openai" &&
+      provider !== "elevenlabs" &&
+      provider !== "edge" &&
+      provider !== "minimax"
+    ) {
       respond(
         false,
         undefined,
         errorShape(
           ErrorCodes.INVALID_REQUEST,
-          "Invalid provider. Use openai, elevenlabs, or edge.",
+          "Invalid provider. Use openai, minimax, elevenlabs, or edge.",
         ),
       );
       return;
@@ -134,6 +140,13 @@ export const ttsHandlers: GatewayRequestHandlers = {
             configured: Boolean(resolveTtsApiKey(config, "openai")),
             models: [...OPENAI_TTS_MODELS],
             voices: [...OPENAI_TTS_VOICES],
+          },
+          {
+            id: "minimax",
+            name: "MiniMax",
+            configured: Boolean(resolveTtsApiKey(config, "minimax")),
+            models: ["speech-2.8-hd", "speech-2.8-turbo", "speech-02-hd", "speech-02-turbo"],
+            voices: [config.minimax.voiceId],
           },
           {
             id: "elevenlabs",

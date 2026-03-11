@@ -175,6 +175,7 @@ describe("tts", () => {
     it("uses Opus for Telegram", () => {
       const output = resolveOutputFormat("telegram");
       expect(output.openai).toBe("opus");
+      expect(output.minimax).toBe("mp3");
       expect(output.elevenlabs).toBe("opus_48000_64");
       expect(output.extension).toBe(".opus");
       expect(output.voiceCompatible).toBe(true);
@@ -183,6 +184,7 @@ describe("tts", () => {
     it("uses MP3 for other channels", () => {
       const output = resolveOutputFormat("discord");
       expect(output.openai).toBe("mp3");
+      expect(output.minimax).toBe("mp3");
       expect(output.elevenlabs).toBe("mp3_44100_128");
       expect(output.extension).toBe(".mp3");
       expect(output.voiceCompatible).toBe(false);
@@ -235,6 +237,28 @@ describe("tts", () => {
       const result = parseTtsDirectives(input, policy);
 
       expect(result.overrides.provider).toBe("edge");
+    });
+
+    it("accepts minimax provider with quoted voice id", () => {
+      const policy = resolveModelOverridePolicy({ enabled: true });
+      const input =
+        'Hello [[tts:provider=minimax voiceId="Chinese (Mandarin)_Soft_Girl" speed=1.1]] world';
+      const result = parseTtsDirectives(input, policy);
+
+      expect(result.overrides.provider).toBe("minimax");
+      expect(result.overrides.minimax?.voiceId).toBe("Chinese (Mandarin)_Soft_Girl");
+      expect(result.overrides.minimax?.speed).toBe(1.1);
+      expect(result.warnings).toHaveLength(0);
+    });
+
+    it("accepts edge voice override", () => {
+      const policy = resolveModelOverridePolicy({ enabled: true });
+      const input = "Hello [[tts:provider=edge voice=zh-CN-XiaoxiaoNeural]] world";
+      const result = parseTtsDirectives(input, policy);
+
+      expect(result.overrides.provider).toBe("edge");
+      expect(result.overrides.edge?.voice).toBe("zh-CN-XiaoxiaoNeural");
+      expect(result.warnings).toHaveLength(0);
     });
 
     it("keeps text intact when overrides are disabled", () => {
@@ -406,10 +430,27 @@ describe("tts", () => {
       );
     });
 
-    it("prefers ElevenLabs when OpenAI is missing and ElevenLabs key exists", () => {
+    it("prefers MiniMax when OpenAI is missing and MiniMax key exists", () => {
       withEnv(
         {
           OPENAI_API_KEY: undefined,
+          MINIMAX_API_KEY: "test-minimax-key",
+          ELEVENLABS_API_KEY: undefined,
+          XI_API_KEY: undefined,
+        },
+        () => {
+          const config = resolveTtsConfig(baseCfg);
+          const provider = getTtsProvider(config, "/tmp/tts-prefs-minimax.json");
+          expect(provider).toBe("minimax");
+        },
+      );
+    });
+
+    it("prefers ElevenLabs when OpenAI and MiniMax are missing and ElevenLabs key exists", () => {
+      withEnv(
+        {
+          OPENAI_API_KEY: undefined,
+          MINIMAX_API_KEY: undefined,
           ELEVENLABS_API_KEY: "test-elevenlabs-key",
           XI_API_KEY: undefined,
         },
@@ -425,6 +466,7 @@ describe("tts", () => {
       withEnv(
         {
           OPENAI_API_KEY: undefined,
+          MINIMAX_API_KEY: undefined,
           ELEVENLABS_API_KEY: undefined,
           XI_API_KEY: undefined,
         },

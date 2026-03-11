@@ -18,6 +18,7 @@ import type {
 } from "./tts.js";
 
 const DEFAULT_ELEVENLABS_BASE_URL = "https://api.elevenlabs.io";
+const DEFAULT_MINIMAX_TTS_BASE_URL = "https://api.minimaxi.com/v1/t2a_v2";
 const TEMP_FILE_CLEANUP_DELAY_MS = 5 * 60 * 1000; // 5 minutes
 
 export function isValidVoiceId(voiceId: string): boolean {
@@ -30,6 +31,36 @@ function normalizeElevenLabsBaseUrl(baseUrl: string): string {
     return DEFAULT_ELEVENLABS_BASE_URL;
   }
   return trimmed.replace(/\/+$/, "");
+}
+
+function normalizeMiniMaxTtsBaseUrl(baseUrl?: string): string {
+  const trimmed = (baseUrl?.trim() || DEFAULT_MINIMAX_TTS_BASE_URL).replace(/\/+$/, "");
+  if (trimmed.endsWith("/t2a_v2")) {
+    return trimmed;
+  }
+  return `${trimmed}/v1/t2a_v2`;
+}
+
+function decodeDirectiveValue(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).replace(/\\(["'])/g, "$1");
+  }
+  return trimmed;
+}
+
+function parseDirectiveAssignments(body: string): Array<{ key: string; value: string }> {
+  const assignments: Array<{ key: string; value: string }> = [];
+  const regex = /([a-zA-Z_][a-zA-Z0-9_]*)=("([^"\\]|\\.)*"|'([^'\\]|\\.)*'|[^\s]+)/g;
+  let match: RegExpExecArray | null = regex.exec(body);
+  while (match) {
+    assignments.push({ key: match[1] ?? "", value: decodeDirectiveValue(match[2] ?? "") });
+    match = regex.exec(body);
+  }
+  return assignments;
 }
 
 function requireInRange(value: number, min: number, max: number, label: string): void {
@@ -121,14 +152,10 @@ export function parseTtsDirectives(
   const directiveRegex = /\[\[tts:([^\]]+)\]\]/gi;
   cleanedText = cleanedText.replace(directiveRegex, (_match, body: string) => {
     hasDirective = true;
-    const tokens = body.split(/\s+/).filter(Boolean);
+    const tokens = parseDirectiveAssignments(body);
     for (const token of tokens) {
-      const eqIndex = token.indexOf("=");
-      if (eqIndex === -1) {
-        continue;
-      }
-      const rawKey = token.slice(0, eqIndex).trim();
-      const rawValue = token.slice(eqIndex + 1).trim();
+      const rawKey = token.key.trim();
+      const rawValue = token.value.trim();
       if (!rawKey || !rawValue) {
         continue;
       }
@@ -139,7 +166,12 @@ export function parseTtsDirectives(
             if (!policy.allowProvider) {
               break;
             }
-            if (rawValue === "openai" || rawValue === "elevenlabs" || rawValue === "edge") {
+            if (
+              rawValue === "openai" ||
+              rawValue === "elevenlabs" ||
+              rawValue === "edge" ||
+              rawValue === "minimax"
+            ) {
               overrides.provider = rawValue;
             } else {
               warnings.push(`unsupported provider "${rawValue}"`);
@@ -151,7 +183,11 @@ export function parseTtsDirectives(
             if (!policy.allowVoice) {
               break;
             }
-            if (isValidOpenAIVoice(rawValue)) {
+            if (overrides.provider === "minimax") {
+              overrides.minimax = { ...overrides.minimax, voiceId: rawValue };
+            } else if (overrides.provider === "edge") {
+              overrides.edge = { ...overrides.edge, voice: rawValue };
+            } else if (isValidOpenAIVoice(rawValue)) {
               overrides.openai = { ...overrides.openai, voice: rawValue };
             } else {
               warnings.push(`invalid OpenAI voice "${rawValue}"`);
@@ -161,13 +197,55 @@ export function parseTtsDirectives(
           case "voice_id":
           case "elevenlabs_voice":
           case "elevenlabsvoice":
+          case "minimax_voice":
+          case "minimaxvoice":
             if (!policy.allowVoice) {
               break;
             }
-            if (isValidVoiceId(rawValue)) {
+            if (overrides.provider === "minimax" || key.startsWith("minimax")) {
+              overrides.minimax = { ...overrides.minimax, voiceId: rawValue };
+            } else if (isValidVoiceId(rawValue)) {
               overrides.elevenlabs = { ...overrides.elevenlabs, voiceId: rawValue };
             } else {
               warnings.push(`invalid ElevenLabs voiceId "${rawValue}"`);
+            }
+            break;
+          case "emotion":
+          case "minimax_emotion":
+            if (!policy.allowVoiceSettings) {
+              break;
+            }
+            if (overrides.provider === "minimax" || key.startsWith("minimax")) {
+              overrides.minimax = { ...overrides.minimax, emotion: rawValue };
+            }
+            break;
+          case "vol":
+            if (!policy.allowVoiceSettings) {
+              break;
+            }
+            if (overrides.provider === "minimax") {
+              const value = parseNumberValue(rawValue);
+              if (value == null) {
+                warnings.push("invalid vol value");
+                break;
+              }
+              requireInRange(value, 0, 10, "vol");
+              overrides.minimax = { ...overrides.minimax, vol: value };
+            }
+            break;
+          case "pitch":
+            if (!policy.allowVoiceSettings) {
+              break;
+            }
+            if (overrides.provider === "minimax") {
+              const value = parseNumberValue(rawValue);
+              if (value == null) {
+                warnings.push("invalid pitch value");
+                break;
+              }
+              requireInRange(value, -12, 12, "pitch");
+              overrides.minimax = { ...overrides.minimax, pitch: value };
+              break;
             }
             break;
           case "model":
@@ -175,12 +253,16 @@ export function parseTtsDirectives(
           case "model_id":
           case "elevenlabs_model":
           case "elevenlabsmodel":
+          case "minimax_model":
+          case "minimaxmodel":
           case "openai_model":
           case "openaimodel":
             if (!policy.allowModelId) {
               break;
             }
-            if (isValidOpenAIModel(rawValue)) {
+            if (overrides.provider === "minimax" || key.startsWith("minimax")) {
+              overrides.minimax = { ...overrides.minimax, model: rawValue };
+            } else if (isValidOpenAIModel(rawValue)) {
               overrides.openai = { ...overrides.openai, model: rawValue };
             } else {
               overrides.elevenlabs = { ...overrides.elevenlabs, modelId: rawValue };
@@ -249,11 +331,16 @@ export function parseTtsDirectives(
                 warnings.push("invalid speed value");
                 break;
               }
-              requireInRange(value, 0.5, 2, "speed");
-              overrides.elevenlabs = {
-                ...overrides.elevenlabs,
-                voiceSettings: { ...overrides.elevenlabs?.voiceSettings, speed: value },
-              };
+              if (overrides.provider === "minimax") {
+                requireInRange(value, 0.5, 2, "speed");
+                overrides.minimax = { ...overrides.minimax, speed: value };
+              } else {
+                requireInRange(value, 0.5, 2, "speed");
+                overrides.elevenlabs = {
+                  ...overrides.elevenlabs,
+                  voiceSettings: { ...overrides.elevenlabs?.voiceSettings, speed: value },
+                };
+              }
             }
             break;
           case "speakerboost":
@@ -629,6 +716,102 @@ export async function openaiTTS(params: {
     }
 
     return Buffer.from(await response.arrayBuffer());
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function minimaxTTS(params: {
+  text: string;
+  apiKey: string;
+  baseUrl?: string;
+  model: string;
+  voiceId: string;
+  speed: number;
+  vol: number;
+  pitch: number;
+  emotion?: string;
+  format: "mp3" | "wav" | "flac";
+  sampleRate: number;
+  bitrate: number;
+  channel: 1 | 2;
+  timeoutMs: number;
+}): Promise<Buffer> {
+  const {
+    text,
+    apiKey,
+    baseUrl,
+    model,
+    voiceId,
+    speed,
+    vol,
+    pitch,
+    emotion,
+    format,
+    sampleRate,
+    bitrate,
+    channel,
+    timeoutMs,
+  } = params;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(normalizeMiniMaxTtsBaseUrl(baseUrl), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        text,
+        stream: false,
+        output_format: "hex",
+        voice_setting: {
+          voice_id: voiceId,
+          speed,
+          vol,
+          pitch,
+          ...(emotion ? { emotion } : {}),
+        },
+        audio_setting: {
+          sample_rate: sampleRate,
+          bitrate,
+          format,
+          channel,
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    const payload = (await response.json().catch(() => null)) as
+      | {
+          base_resp?: { status_code?: number; status_msg?: string };
+          data?: { audio?: string };
+        }
+      | null;
+
+    if (!response.ok) {
+      const statusMsg = payload?.base_resp?.status_msg;
+      throw new Error(
+        `MiniMax TTS API error (${response.status})${statusMsg ? `: ${statusMsg}` : ""}`,
+      );
+    }
+
+    if (payload?.base_resp?.status_code && payload.base_resp.status_code !== 0) {
+      throw new Error(
+        `MiniMax TTS error (${payload.base_resp.status_code}): ${payload.base_resp.status_msg || "unknown error"}`,
+      );
+    }
+
+    const audioHex = payload?.data?.audio?.trim();
+    if (!audioHex) {
+      throw new Error("MiniMax TTS returned no audio data");
+    }
+
+    return Buffer.from(audioHex, "hex");
   } finally {
     clearTimeout(timeout);
   }
