@@ -55,6 +55,7 @@ function ttsUsage(): ReplyPayload {
       `• /tts audio <text> — Generate audio from text\n\n` +
       `**Providers:**\n` +
       `• edge — Free, fast (default)\n` +
+      `• minimax — Best Mandarin naturalness (requires API key)\n` +
       `• openai — High quality (requires API key)\n` +
       `• elevenlabs — Premium voices (requires API key)\n\n` +
       `**Text Limit (default: 1500, max: 4096):**\n` +
@@ -160,6 +161,7 @@ export const handleTtsCommands: CommandHandler = async (params, allowTextCommand
     const currentProvider = getTtsProvider(config, prefsPath);
     if (!args.trim()) {
       const hasOpenAI = Boolean(resolveTtsApiKey(config, "openai"));
+      const hasMiniMax = Boolean(resolveTtsApiKey(config, "minimax"));
       const hasElevenLabs = Boolean(resolveTtsApiKey(config, "elevenlabs"));
       const hasEdge = isTtsProviderConfigured(config, "edge");
       return {
@@ -168,16 +170,22 @@ export const handleTtsCommands: CommandHandler = async (params, allowTextCommand
           text:
             `🎙️ TTS provider\n` +
             `Primary: ${currentProvider}\n` +
+            `MiniMax key: ${hasMiniMax ? "✅" : "❌"}\n` +
             `OpenAI key: ${hasOpenAI ? "✅" : "❌"}\n` +
             `ElevenLabs key: ${hasElevenLabs ? "✅" : "❌"}\n` +
             `Edge enabled: ${hasEdge ? "✅" : "❌"}\n` +
-            `Usage: /tts provider openai | elevenlabs | edge`,
+            `Usage: /tts provider openai | minimax | elevenlabs | edge`,
         },
       };
     }
 
     const requested = args.trim().toLowerCase();
-    if (requested !== "openai" && requested !== "elevenlabs" && requested !== "edge") {
+    if (
+      requested !== "openai" &&
+      requested !== "minimax" &&
+      requested !== "elevenlabs" &&
+      requested !== "edge"
+    ) {
       return { shouldContinue: false, reply: ttsUsage() };
     }
 

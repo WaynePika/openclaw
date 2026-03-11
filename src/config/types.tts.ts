@@ -1,4 +1,4 @@
-export type TtsProvider = "elevenlabs" | "openai" | "edge";
+export type TtsProvider = "elevenlabs" | "openai" | "edge" | "minimax";
 
 export type TtsMode = "final" | "all";
 
@@ -72,6 +72,21 @@ export type TtsConfig = {
     saveSubtitles?: boolean;
     proxy?: string;
     timeoutMs?: number;
+  };
+  /** MiniMax TTS configuration. */
+  minimax?: {
+    apiKey?: string;
+    baseUrl?: string;
+    model?: string;
+    voiceId?: string;
+    speed?: number;
+    vol?: number;
+    pitch?: number;
+    emotion?: string;
+    format?: "mp3" | "wav" | "flac";
+    sampleRate?: number;
+    bitrate?: number;
+    channel?: 1 | 2;
   };
   /** Optional path for local TTS user preferences JSON. */
   prefsPath?: string;
